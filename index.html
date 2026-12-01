@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Artformas — Control Financiero de Socios (Mauricio &amp; ArtMuna)</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- TOP BAR -->
+    <header class="topbar no-print">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="26" height="26" viewBox="0 0 28 28" fill="none">
+              <rect x="2" y="2" width="24" height="24" rx="6" fill="#18181B"/>
+              <path d="M8 20L14 7L20 20H16.8L14 13.6L11.2 20H8Z" fill="#F7F6F2"/>
+              <rect x="11.5" y="16.8" width="5" height="2.2" rx="1" fill="#14B8A6"/>
+            </svg>
+          </div>
+          <div class="brand-copy">
+            <span class="brand-name">Artformas</span>
+            <span class="brand-sub">Control Financiero · Mauricio &amp; ArtMuna</span>
+          </div>
+        </div>
+
+        <div class="month-controls">
+          <label class="sr-only" for="month-select">Mes activo</label>
+          <select id="month-select" class="month-select" aria-label="Seleccionar mes"></select>
+          <button type="button" id="btn-new-month" class="btn btn-sm btn-secondary" title="Crear nuevo mes o duplicar estructura">+ Nuevo mes</button>
+          <button type="button" id="btn-toggle-close-month" class="btn btn-sm btn-secondary">🔒 Cerrar mes</button>
+        </div>
+
+        <div class="utility-controls">
+          <button type="button" id="header-mini-verdict" class="mini-verdict" title="Volver al Resumen y Cuadre"></button>
+          <button type="button" id="btn-load-sample" class="btn btn-sm btn-accent-outline" title="Cargar mes de ejemplo con todas las reglas de Artformas">Datos de prueba</button>
+          <details class="dropdown-menu">
+            <summary class="btn btn-sm btn-ghost">Exportar / Respaldo ▾</summary>
+            <div class="dropdown-panel">
+              <button type="button" id="btn-export-csv" class="dropdown-item">📊 Exportar reporte mensual (CSV / Excel)</button>
+              <button type="button" id="btn-print-report" class="dropdown-item">🖨️ Imprimir / Guardar PDF limpio</button>
+              <hr class="dropdown-sep">
+              <button type="button" id="btn-backup-json" class="dropdown-item">💾 Descargar respaldo completo (JSON)</button>
+              <button type="button" id="btn-restore-json" class="dropdown-item">📂 Restaurar respaldo (JSON)</button>
+            </div>
+          </details>
+          <input type="file" id="input-restore-json" accept="application/json,.json" hidden>
+        </div>
+      </div>
+
+      <!-- NAVIGATION TABS -->
+      <nav class="tabbar" role="tablist" aria-label="Vistas principales">
+        <div class="tabbar-inner">
+          <button type="button" class="nav-tab active" role="tab" data-tab="summary" aria-selected="true">
+            <span>1. Resumen y Cuadre</span>
+          </button>
+          <button type="button" class="nav-tab" role="tab" data-tab="projects" aria-selected="false">
+            <span>2. Proyectos</span>
+            <span class="tab-count" id="count-projects">0</span>
+          </button>
+          <button type="button" class="nav-tab" role="tab" data-tab="expenses" aria-selected="false">
+            <span>3. Gastos y Materiales</span>
+            <span class="tab-count" id="count-expenses">0</span>
+          </button>
+          <button type="button" class="nav-tab" role="tab" data-tab="transfers" aria-selected="false">
+            <span>4. Transferencias entre Socios</span>
+            <span class="tab-count" id="count-transfers">0</span>
+          </button>
+        </div>
+      </nav>
+    </header>
+
+    <!-- LOCKED MONTH BANNER -->
+    <div id="locked-month-banner" class="locked-banner no-print" hidden>
+      <div class="locked-banner-inner">
+        <span>🔒 <strong>Mes cerrado y protegido:</strong> Los datos de este mes están bloqueados para que ningún cambio futuro altere cuentas ya liquidadas.</span>
+        <span id="locked-month-date" class="locked-banner-meta"></span>
+      </div>
+    </div>
+
+    <!-- MAIN CONTENT -->
+    <main id="view-root" class="main-content no-print" aria-live="polite"></main>
+
+    <!-- FOOTER -->
+    <footer class="app-footer no-print">
+      <div class="footer-inner">
+        <span>Artformas · Motor financiero transparente de suma cero · Guardado automático en este navegador</span>
+        <span>Recuerda descargar un <strong>Respaldo JSON</strong> al cerrar cada mes.</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- DEDICATED PRINTABLE MONTHLY REPORT -->
+  <section id="print-report" class="print-only" aria-hidden="true"></section>
+
+  <!-- MODAL: NEW MONTH / DUPLICATE STRUCTURE -->
+  <div id="modal-new-month" class="modal-backdrop no-print" hidden>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-new-month-title">
+      <div class="modal-header">
+        <h3 id="modal-new-month-title">Crear nuevo mes</h3>
+        <button type="button" class="modal-close" data-close-modal="modal-new-month" aria-label="Cerrar">✕</button>
+      </div>
+      <form id="form-new-month" class="modal-body">
+        <div class="field">
+          <label for="new-month-key">Mes a crear (AAAA-MM)</label>
+          <input id="new-month-key" type="month" required>
+        </div>
+        <div class="modal-options-box">
+          <p class="modal-options-title">Duplicar estructura desde <strong id="new-month-source-label"></strong> (opcional):</p>
+          <label class="checkbox-row">
+            <input type="checkbox" id="opt-carry-unpaid">
+            <span>
+              <strong>Traer saldos por cobrar de clientes externos</strong>
+              <small>Crea proyectos con el saldo pendiente para cobrarlo en el nuevo mes (no trae encargos internos de ArtMuna ya cruzados).</small>
+            </span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="opt-copy-expenses">
+            <span>
+              <strong>Duplicar gastos generales fijos del taller (50/50)</strong>
+              <small>Ej. arriendo, energía o servicios compartidos para no volver a escribirlos.</small>
+            </span>
+          </label>
+          <label class="checkbox-row checkbox-sub" id="opt-keep-amounts-wrap" hidden>
+            <input type="checkbox" id="opt-keep-amounts">
+            <span>
+              <strong>Conservar los montos anteriores</strong>
+              <small>Si lo dejas desmarcado, los crea en $0 listos para llenar la nueva factura.</small>
+            </span>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal="modal-new-month">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Crear mes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: QUICK PAYMENT ON PROJECT -->
+  <div id="modal-quick-pay" class="modal-backdrop no-print" hidden>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-qp-title">
+      <div class="modal-header">
+        <h3 id="modal-qp-title">Registrar abono al proyecto</h3>
+        <button type="button" class="modal-close" data-close-modal="modal-quick-pay" aria-label="Cerrar">✕</button>
+      </div>
+      <form id="form-quick-pay" class="modal-body">
+        <input type="hidden" id="qp-project-id">
+        <p id="qp-project-title" class="modal-subtitle"></p>
+        <div class="field">
+          <label for="qp-amount">¿Cuánto abonaron ahora? ($)</label>
+          <input id="qp-amount" type="text" inputmode="decimal" required>
+        </div>
+        <div class="field">
+          <label for="qp-pocket">¿A qué bolsillo entró el cobro del proyecto?</label>
+          <select id="qp-pocket">
+            <option value="mauricio">Bolsillo de Mauricio</option>
+            <option value="artmuna">Bolsillo de ArtMuna</option>
+            <option value="split">50/50 (mitad a cada uno)</option>
+          </select>
+          <small class="field-hint">Si el proyecto ya tenía un abono anterior, este bolsillo aplicará al total abonado del proyecto.</small>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal="modal-quick-pay">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Registrar abono</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- TOAST NOTIFICATIONS -->
+  <div id="toast-host" class="toast-host no-print" aria-live="polite"></div>
+
+  <!-- SCRIPTS (Classic defer order: works 100% offline via file:// and HTTP) -->
+  <script src="js/formatters.js" defer></script>
+  <script src="js/engine.js" defer></script>
+  <script src="js/sample-data.js" defer></script>
+  <script src="js/storage.js" defer></script>
+  <script src="js/exporters.js" defer></script>
+  <script src="js/ui-summary.js" defer></script>
+  <script src="js/ui-projects.js" defer></script>
+  <script src="js/ui-expenses.js" defer></script>
+  <script src="js/ui-transfers.js" defer></script>
+  <script src="js/app.js" defer></script>
+</body>
+</html>

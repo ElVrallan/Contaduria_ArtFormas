@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Artformas — Suite de Pruebas del Motor Financiero</title>
+  <style>
+    body { font-family: Consolas, monospace; padding: 20px; background: #111; color: #eee; }
+    .pass { color: #4ade80; }
+    .fail { color: #f87171; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>Artformas — Resultados de Pruebas</h1>
+  <pre id="output">Ejecutando...</pre>
+
+  <script src="../js/formatters.js"></script>
+  <script src="../js/engine.js"></script>
+  <script src="../js/sample-data.js"></script>
+  <script src="../js/storage.js"></script>
+  <script src="../js/exporters.js"></script>
+  <script>
+    (function () {
+      'use strict';
+      const AF = window.Artformas;
+      const E = AF.Engine;
+      const F = AF.Format;
+      const S = AF.SampleData;
+      const ST = AF.Storage;
+
+      const results = [];
+      let passed = 0;
+      let failed = 0;
+
+      function assert(cond, msg) {
+        if (!cond) throw new Error(msg);
+      }
+
+      function assertEq(actual, expected, msg) {
+        const ok = (typeof actual === 'number' && typeof expected === 'number')
+          ? Math.abs(actual - expected) < 0.0001
+          : actual === expected;
+        if (!ok) {
+          throw new Error(msg + ' — esperado: ' + JSON.stringify(expected) + ', obtenido: ' + JSON.stringify(actual));
+        }
+      }
+
+      function test(name, fn) {
+        try {
+          fn();
+          passed++;
+          results.push('PASS: ' + name);
+        } catch (err) {
+          failed++;
+          results.push('FAIL: ' + name + ' => ' + err.message);
+        }
+      }
+
+      // 1. Empty month
+      test('Mes vacío inicia en $0 y suma cero verificada', function () {
+        const m = S.createEmptyMonth('2026-11');
+        const r = E.calculateMonthSummary(m);
+        assertEq(r.caja.recibido, 0, 'recibido');
+        assertEq(r.caja.gastosPagados, 0, 'gastos');
+        assertEq(r.caja.saldoNeto, 0, 'saldoNeto');
+        assertEq(r.verdict.status, 'settled', 'verdict status');
+        assertEq(r.verification.isValid, true, 'verification valid');
+      });
+
+      // 2. Rule 1: 50/50 net profit (never gross) + material paid by other partner
+      test('Regla 1: Reparto 50/50 sobre ganancia líquida con gasto adelantado por Mauricio', function () {
+        const m = S.createEmptyMonth('2026-11');
+        m.projects.push({
+          id: 'p1', date: '2026-11-01', name: 'Esqueletos',
+          clientType: 'external', clientName: 'Teatro',
+          quoted: 1000000, paid: 1000000, receivedIn: 'artmuna', profitSplit: 'split'
+        });
+        m.expenses.push({
+          id: 'e1', date: '2026-11-01', projectId: 'p1', concept: 'MDF',
+          amount: 200000, paidBy: 'mauricio', assumedBy: 'split'
+        });
+        const r = E.calculateMonthSummary(m);
+        assertEq(r.projects[0].realizedNetProfit, 800000, 'ganancia líquida');
+        assertEq(r.mauricio.correspondeNeto, 400000, 'corresponde M');
+        assertEq(r.artmuna.correspondeNeto, 400000, 'corresponde A');
+        assertEq(r.mauricio.tieneEnBolsillo, -200000, 'tiene M');
+        assertEq(r.artmuna.retieneEnBolsillo, 1000000, 'retiene A');
+        assertEq(r.verdict.status, 'artmuna_pays_mauricio', 'veredicto');
+        assertEq(r.verdict.amount, 600000, 'monto cuadre ($400k ganancia + $200k material)');
+        assertEq(r.verification.isValid, true, 'verificación suma cero');
+      });
+
+      // 3. Rule 1: 100% Mauricio & 100% ArtMuna projects
+      test('Regla 1: Proyectos 100% Mauricio y 100% ArtMuna con cruces de material', function () {
+        const m = S.createEmptyMonth('2026-11');
+        m.projects.push({
+          id: 'pM', date: '2026-11-02', name: 'Proy M',
+          clientType: 'external', clientName: 'C1',
+          quoted: 500, paid: 500, receivedIn: 'mauricio', profitSplit: 'mauricio'
+        });
+        m.expenses.push({
+          id: 'eM', date: '2026-11-02', projectId: 'pM', concept: 'Mat M pagado por A',
+          amount: 100, paidBy: 'artmuna', assumedBy: 'mauricio'
+        });
+        const r = E.calculateMonthSummary(m);
+        assertEq(r.mauricio.correspondeNeto, 400, 'M neto');
+        assertEq(r.artmuna.correspondeNeto, 0, 'A neto');
+        assertEq(r.verdict.status, 'mauricio_pays_artmuna', 'M reembolsa material a A');
+        assertEq(r.verdict.amount, 100, 'reembolso exacto');
+        assertEq(r.verification.isValid, true, 'verificado');
+      });
+
+      // 4. Project expense override (assumedBy !== profitSplit)
+      test('Regla 1+2: Gasto de proyecto 50/50 asumido Solo ArtMuna conserva suma cero', function () {
+        const m = S.createEmptyMonth('2026-11');
+        m.projects.push({
+          id: 'p1', date: '2026-11-03', name: 'Letrero',
+          clientType: 'external', clientName: 'Cliente X',
+          quoted: 1000, paid: 1000, receivedIn: 'artmuna', profitSplit: 'split'
+        });
+        m.expenses.push({
+          id: 'e1', date: '2026-11-03', projectId: 'p1', concept: 'Reposición dañada por ArtMuna',
+          amount: 200, paidBy: 'mauricio', assumedBy: 'artmuna'
+        });
+        const r = E.calculateMonthSummary(m);
+        assertEq(r.mauricio.correspondeNeto, 500, 'M mantiene su 50% bruto');
+        assertEq(r.artmuna.correspondeNeto, 300, 'A asume los $200 completos');
+        assertEq(r.verdict.status, 'artmuna_pays_mauricio', 'veredicto');
+        assertEq(r.verdict.amount, 700, '$500 ganancia + $200 reembolso');
+        assertEq(r.verification.isValid, true, 'suma cero');
+      });
+
+      // 5. Partial external client payment (Por Cobrar externo)
+      test('Regla 1B: Abono parcial de cliente externo no obliga a adelantar dinero no cobrado', function () {
+        const m = S.createEmptyMonth('2026-11');
+        m.projects.push({
+          id: 'p1', date: '2026-11-04', name: 'Café',
+          clientType: 'external', clientName: 'Café Luna',
+          quoted: 1000, paid: 600, receivedIn: 'artmuna', profitSplit: 'split'
+        });
+        m.expenses.push({
+          id: 'e1', date: '2026-11-04', projectId: 'p1', concept: 'Acrílico',
+          amount: 200, paidBy: 'mauricio', assumedBy: 'split'
+        });
+        const r = E.calculateMonthSummary(m);
+        assertEq(r.caja.recibido, 600, 'recibido');
+        assertEq(r.caja.saldoNeto, 400, 'saldo neto caja');
+        assertEq(r.caja.porCobrarExterno, 400, 'por cobrar externo');
+        assertEq(r.mauricio.correspondeNeto, 200, 'M neto hoy');
+        assertEq(r.artmuna.correspondeNeto, 200, 'A neto hoy');
+        assertEq(r.mauricio.porCobrarExterno, 200, 'M por cobrar externo');
+        assertEq(r.artmuna.porCobrarExterno, 200, 'A por cobrar externo');
+        assertEq(r.verdict.status, 'artmuna_pays_mauricio', 'veredicto');
+        assertEq(r.verdict.amount, 400, 'A pasa $200 ganancia + $200 material');
+        assertEq(r.verification.isValid, true, 'verificado');
+      });
+
+      // 6. All 9 combinations of 2-dimension general expenses
+      test('Regla 2: Las 9 combinaciones de bolsillo vs responsabilidad en gastos generales', function () {
+        const pockets = ['mauricio', 'artmuna', 'split'];
+        const expectedDiffM = {
+          'mauricio|mauricio': 0,
+          'mauricio|split': 100,
+          'mauricio|artmuna': 200,
+          'artmuna|mauricio': -200,
+          'artmuna|split': -100,
+          'artmuna|artmuna': 0,
+          'split|mauricio': -100,
+          'split|split': 0,
+          'split|artmuna': 100
+        };
+        pockets.forEach(function (paidBy) {
+          pockets.forEach(function (assumedBy) {
+            const m = S.createEmptyMonth('2026-11');
+            m.expenses.push({
+              id: 'e', date: '2026-11-05', projectId: null, concept: 'Test',
+              amount: 200, paidBy: paidBy, assumedBy: assumedBy
+            });
+            const r = E.calculateMonthSummary(m);
+            const key = paidBy + '|' + assumedBy;
+            assertEq(r.mauricio.balanceCuadre, expectedDiffM[key], 'cruce ' + key);
+            assertEq(r.artmuna.balanceCuadre, -expectedDiffM[key], 'simetría ' + key);
+            assertEq(r.verification.isValid, true, 'verificado ' + key);
+          });
+        });
+      });
+
+      // 7. Rule 3 Modalidad A (cruce en el cuadre, $0 y abono parcial, 100% M y 50/50)
+      test('Regla 3 Modalidad A: Encargo ArtMuna entra al cuadre y NO a Por Cobrar externo', function () {
+        const m = S.createEmptyMonth('2026-11');
+        m.projects.push({
+          id: 'pa1', date: '2026-11-06', name: 'CNC Base',
+          clientType: 'artmuna', clientName: 'ArtMuna (Socio)',
+          quoted: 300, paid: 0, receivedIn: 'mauricio', profitSplit: 'mauricio'
+        });
+        m.projects.push({
+          id: 'pa2', date: '2026-11-07', name: 'Corte Parcial',
+          clientType: 'artmuna', clientName: 'ArtMuna (Socio)',
+          quoted: 300, paid: 100, receivedIn: 'mauricio', profitSplit: 'mauricio'
+        });
+        m.projects.push({
+          id: 'pa3', date: '2026-11-08', name: 'Acuerdo 50/50',
+          clientType: 'artmuna', clientName: 'ArtMuna (Socio)',
+          quoted: 400, paid: 0, receivedIn: 'mauricio', profitSplit: 'split'
+        });
+        const r = E.calculateMonthSummary(m);
+        assertEq(r.caja.porCobrarExterno, 0, 'NO mezcla con clientes externos');
+        assertEq(r.caja.trabajosArtmunaPendientes, 900, '300 + 200 + 400 pendientes internos');
+        // Mauricio deserves: 300 + 300 + 200 = 800; holds: 100 -> balance = +700
+        assertEq(r.mauricio.correspondeNeto, 800, 'corresponde M');
+        assertEq(r.mauricio.tieneEnBolsillo, 100, 'tiene M');
+        assertEq(r.mauricio.balanceCuadre, 700, 'balance M');
+        assertEq(r.artmuna.balanceCuadre, -700, 'balance A');
+        assertEq(r.verdict.status, 'artmuna_pays_mauricio', 'veredicto');
+        assertEq(r.verdict.amount, 700, 'monto cuadre');
+        assertEq(r.verification.isValid, true, 'verificado');
+      });
+
+      // 8. Rule 3 Modalidad B (pago directo a Mauricio, sin duplicación)
+      test('Regla 3 Modalidad B: Pago directo a Mauricio saldado en el acto ($0 en cuadre)', function () {
+        const m = S.createEmptyMonth('2026-11');
+        m.projects.push({
+          id: 'pb1', date: '2026-11-09', name: 'Trofeos láser',
+          clientType: 'artmuna', clientName: 'ArtMuna (Socio)',
+          quoted: 220000, paid: 220000, receivedIn: 'mauricio', profitSplit: 'mauricio'
+        });
+        const r = E.calculateMonthSummary(m);
+        assertEq(r.projects[0].artmunaMode, 'direct', 'detecta modalidad directa');
+        assertEq(r.caja.recibido, 220000, 'recibido en caja');
+        assertEq(r.caja.porCobrarExterno, 0, 'por cobrar externo 0');
+        assertEq(r.mauricio.correspondeNeto, 220000, 'M corresponde');
+        assertEq(r.mauricio.tieneEnBolsillo, 220000, 'M tiene');
+        assertEq(r.verdict.status, 'settled', 'saldado en el acto');
+        assertEq(r.verdict.amount, 0, 'diferencia $0');
+        assertEq(r.verification.isValid, true, 'verificado');
+      });
+
+      // 9. Rule 4 Transfers (exact settlement & flip on overpayment)
+      test('Regla 4: Transferencias liquidan hasta $0 e invierten dirección si se paga de más', function () {
+        const m = S.createEmptyMonth('2026-11');
+        m.projects.push({
+          id: 'p1', date: '2026-11-10', name: 'Obra',
+          clientType: 'external', clientName: 'Cliente',
+          quoted: 1000, paid: 1000, receivedIn: 'artmuna', profitSplit: 'split'
+        });
+        m.transfers.push({
+          id: 't1', date: '2026-11-11', direction: 'artmuna_to_mauricio',
+          amount: 500, concept: 'Liquidación exacta'
+        });
+        let r = E.calculateMonthSummary(m);
+        assertEq(r.verdict.status, 'settled', 'cuadrado en $0');
+        assertEq(r.verdict.amount, 0, 'monto 0');
+        assertEq(r.verification.isValid, true, 'verificado');
+
+        // Overpayment flips verdict
+        m.transfers[0].amount = 650;
+        r = E.calculateMonthSummary(m);
+        assertEq(r.verdict.status, 'mauricio_pays_artmuna', 'invierte dirección');
+        assertEq(r.verdict.amount, 150, 'sobrante exacto');
+        assertEq(r.verification.isValid, true, 'verificado tras sobrepago');
+      });
+
+      // 10. Odd pesos & cents precision
+      test('Precisión matemática exacta en pesos impares y centavos divididos 50/50', function () {
+        const m = S.createEmptyMonth('2026-11');
+        m.projects.push({
+          id: 'p1', date: '2026-11-12', name: 'Impar',
+          clientType: 'external', clientName: 'Test',
+          quoted: 101.01, paid: 101.01, receivedIn: 'artmuna', profitSplit: 'split'
+        });
+        m.expenses.push({
+          id: 'e1', date: '2026-11-12', projectId: 'p1', concept: 'Insumo impar',
+          amount: 33.33, paidBy: 'mauricio', assumedBy: 'split'
+        });
+        const r = E.calculateMonthSummary(m);
+        assertEq(r.verification.zeroSumDifference, 0, 'suma cero exacta');
+        assertEq(r.verification.isValid, true, 'verificación exacta');
+      });
+
+      // 11. Official Artformas sample dataset exact hand-verified numbers
+      test('Datos de prueba oficiales de Artformas coinciden exactamente con el cálculo manual', function () {
+        const m = S.buildArtformasSampleMonth('2026-11');
+        const r = E.calculateMonthSummary(m);
+        assertEq(r.caja.recibido, 4270000, 'caja recibido');
+        assertEq(r.caja.gastosPagados, 1620000, 'caja gastos');
+        assertEq(r.caja.saldoNeto, 2650000, 'caja saldo neto');
+        assertEq(r.caja.porCobrarExterno, 500000, 'caja por cobrar externo');
+        assertEq(r.caja.trabajosArtmunaPendientes, 340000, 'pendientes ArtMuna internos');
+
+        assertEq(r.mauricio.correspondeNeto, 1710000, 'M corresponde');
+        assertEq(r.mauricio.tieneEnBolsillo, 1030000, 'M tiene');
+        assertEq(r.mauricio.balanceCuadre, 680000, 'M balance');
+
+        assertEq(r.artmuna.correspondeNeto, 1280000, 'A corresponde');
+        assertEq(r.artmuna.retieneEnBolsillo, 1960000, 'A retiene');
+        assertEq(r.artmuna.balanceCuadre, -680000, 'A balance');
+
+        assertEq(r.verdict.status, 'artmuna_pays_mauricio', 'veredicto');
+        assertEq(r.verdict.amount, 680000, 'ArtMuna pasa $680.000 a Mauricio');
+        assertEq(r.verification.isValid, true, 'auditoría matemática válida');
+        assertEq(r.verification.stepsSumMauricio, 680000, 'suma de explicación paso a paso');
+
+        // Paying the exact $680,000 closes the settlement cleanly to $0
+        m.transfers.push({
+          id: 'tr_final', date: '2026-11-30', direction: 'artmuna_to_mauricio',
+          amount: 680000, concept: 'Cierre noviembre'
+        });
+        const rFinal = E.calculateMonthSummary(m);
+        assertEq(rFinal.verdict.status, 'settled', 'cuadrado tras liquidación');
+        assertEq(rFinal.verdict.amount, 0, 'diferencia $0');
+        assertEq(rFinal.mauricio.tieneEnBolsillo, 1710000, 'M queda con su ganancia exacta');
+        assertEq(rFinal.artmuna.retieneEnBolsillo, 1280000, 'A queda con su ganancia exacta');
+        assertEq(rFinal.verification.isValid, true, 'verificación final');
+      });
+
+      // 12. Money parser, JSON backup round-trip, and month duplication
+      test('Parseo de moneda, respaldo JSON y duplicación de estructura mensual', function () {
+        assertEq(F.parseMoneyInput('$1.250.000'), 1250000, 'formato pesos miles');
+        assertEq(F.parseMoneyInput('1.250,50'), 1250.5, 'formato europeo/latam coma decimal');
+        assertEq(F.parseMoneyInput('1250.50'), 1250.5, 'formato punto decimal');
+        assertEq(F.formatMoney(680000), '$680.000', 'formateo entero');
+
+        const mNov = S.buildArtformasSampleMonth('2026-11');
+        mNov.closed = true;
+        const mDec = S.duplicateMonthStructure(mNov, '2026-12', {
+          carryUnpaidExternal: true,
+          copyRecurringExpenses: true,
+          keepExpenseAmounts: false
+        });
+        assertEq(mDec.closed, false, 'nuevo mes inicia abierto');
+        assertEq(mDec.projects.length, 1, 'solo trae 1 proyecto externo con saldo pendiente (Café Montaña)');
+        assertEq(mDec.projects[0].quoted, 500000, 'saldo pendiente exacto');
+        assertEq(mDec.projects[0].paid, 0, 'nuevo mes arranca con abonado $0');
+        assertEq(mDec.expenses.length, 2, 'solo duplica los 2 gastos generales 50/50 (no préstamo personal)');
+        assertEq(mDec.expenses[0].amount, 0, 'montos reiniciados en $0');
+
+        const state = { schemaVersion: 1, activeMonth: '2026-11', months: { '2026-11': mNov, '2026-12': mDec } };
+        const json = ST.exportBackupJSON(state);
+        const restored = ST.parseBackupJSON(json);
+        assertEq(Object.keys(restored.months).length, 2, 'restaura 2 meses');
+        assertEq(restored.months['2026-11'].closed, true, 'conserva bloqueo del mes cerrado');
+      });
+
+      // 13. Regression test: Caja Electricos ($56.000 cobrado Mauricio, $28.000 gasto 50/50) en los 3 bolsillos
+      test('Caso real Caja Electricos ($56k / $28k): 3 bolsillos posibles y explicación completa', function () {
+        const cases = [
+          { paidBy: 'artmuna', expectedPass: 42000, expectedPhrase: 'los pagó ArtMuna de su bolsillo' },
+          { paidBy: 'split', expectedPass: 28000, expectedPhrase: 'pagó Mauricio $14.000 y ArtMuna $14.000' },
+          { paidBy: 'mauricio', expectedPass: 14000, expectedPhrase: 'los pagó Mauricio de su bolsillo' }
+        ];
+        cases.forEach(function (c) {
+          const m = S.createEmptyMonth('2026-11');
+          m.projects.push({
+            id: 'p_ce', date: '2026-11-26', name: 'Caja Electricos',
+            clientType: 'external', clientName: 'Electrofuturo',
+            quoted: 56000, paid: 56000, receivedIn: 'mauricio', profitSplit: 'split'
+          });
+          m.expenses.push({
+            id: 'e_ce', date: '2026-11-26', projectId: 'p_ce', concept: 'Material eléctrico',
+            amount: 28000, paidBy: c.paidBy, assumedBy: 'split'
+          });
+          const r = E.calculateMonthSummary(m);
+          assertEq(r.mauricio.correspondeNeto, 14000, 'M neto (' + c.paidBy + ')');
+          assertEq(r.artmuna.correspondeNeto, 14000, 'A neto (' + c.paidBy + ')');
+          assertEq(r.verdict.status, 'mauricio_pays_artmuna', 'dirección (' + c.paidBy + ')');
+          assertEq(r.verdict.amount, c.expectedPass, 'monto a pasar (' + c.paidBy + ')');
+          assert(r.explanationSteps[0].textForMauricio.includes(c.expectedPhrase), 'explicación indica quién pagó (' + c.paidBy + '): ' + r.explanationSteps[0].textForMauricio);
+          assertEq(r.verification.isValid, true, 'suma cero (' + c.paidBy + ')');
+        });
+      });
+
+      const summaryLine = '\nRESUMEN: ' + passed + ' aprobadas, ' + failed + ' fallidas.';
+      const out = document.getElementById('output');
+      out.textContent = results.join('\n') + summaryLine;
+      out.setAttribute('data-status', failed === 0 ? 'ALL_PASS' : 'HAS_FAILURES');
+      document.title = (failed === 0 ? 'ALL_PASS' : 'FAIL') + ' (' + passed + '/' + (passed + failed) + ')';
+    })();
+  </script>
+</body>
+</html>
